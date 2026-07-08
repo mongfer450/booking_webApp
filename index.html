@@ -218,6 +218,13 @@
   .copy-msg-btn { width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--rose-light); background:var(--surface); font-family:'Kanit',sans-serif; font-size:14px; font-weight:600; color:var(--rose-deep); cursor:pointer; transition:all 0.2s; margin-bottom:10px; display:flex; align-items:center; justify-content:center; gap:6px; }
   .copy-msg-btn:active { background:var(--blush); transform:scale(0.98); }
   .copy-msg-btn.copied { background:var(--green-light); border-color:var(--green); color:var(--green); }
+  /* CUSTOMER SUGGESTIONS */
+  .suggest-list { position:absolute; left:0; right:0; top:100%; margin-top:4px; background:var(--surface); border:1.5px solid var(--rose-light); border-radius:12px; box-shadow:0 8px 20px rgba(44,24,16,0.14); overflow-y:auto; max-height:220px; z-index:30; }
+  .suggest-item { padding:10px 14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--rose-light); }
+  .suggest-item:last-child { border-bottom:none; }
+  .suggest-item:active { background:var(--blush); }
+  .suggest-name { font-family:'Kanit',sans-serif; font-size:14px; font-weight:500; color:var(--text); }
+  .suggest-phone { font-size:12px; color:var(--text-muted); flex-shrink:0; }
 </style>
 </head>
 <body>
@@ -340,7 +347,8 @@
             type="text"
             placeholder="เช่น  ป้อม 0812379472"
             autocomplete="off">
-          <div class="paste-hint">วางข้อความจาก LINE / FB แล้วระบบแยกให้อัตโนมัติ</div>
+          <div class="paste-hint">วางข้อความจาก LINE / FB หรือพิมพ์ชื่อ แล้วระบบแยกให้อัตโนมัติ</div>
+          <div class="suggest-list" id="suggestList" style="display:none"></div>
         </div>
       </div>
       <!-- PARSED RESULT CARD -->
@@ -357,20 +365,20 @@
           <div class="parsed-divider"></div>
           <div class="parsed-row">
             <div class="parsed-label">เบอร์</div>
-            <input class="parsed-input" id="inputPhone" type="tel" placeholder="08X-XXX-XXXX" inputmode="numeric">
+            <input class="parsed-input" id="inputPhone" type="tel" placeholder="08X-XXX-XXXX (ถ้ามี)" inputmode="numeric">
           </div>
         </div>
         <div class="error-msg" id="errName" style="margin-top:6px">กรุณากรอกชื่อลูกค้า</div>
-        <div class="error-msg" id="errPhone">กรุณากรอกเบอร์โทรให้ถูกต้อง</div>
+        <div class="error-msg" id="errPhone">รูปแบบเบอร์ไม่ถูกต้อง</div>
       </div>
       <!-- บริการ -->
       <div class="form-group">
         <div class="form-label">บริการ</div>
         <div class="chips">
           <div class="chip" onclick="toggleChip(this)">👁️ ต่อขนตา</div>
-          <div class="chip" onclick="toggleChip(this)">✨ โปรต่อขนตา+ขนตาล่างฟรี 1,490</div>
           <div class="chip" onclick="toggleChip(this)">🔖 จองสิทธิ์</div>
         </div>
+        <input class="form-input" id="inputCustomService" type="text" placeholder="ระบุบริการเพิ่มเติม (ถ้ามี)" autocomplete="off" style="margin-top:8px">
       </div>
       <!-- ราคาบริการ + มัดจำ -->
       <div class="price-pair-row">
@@ -645,7 +653,7 @@
       document.getElementById('errName').classList.remove('show');
     }
     const phoneClean = phone.replace(/[-\s]/g,'');
-    if (!phoneClean || !/^\d{9,10}$/.test(phoneClean)) {
+    if (phoneClean && !/^\d{9,10}$/.test(phoneClean)) {
       document.getElementById('inputPhone')?.classList.add('error');
       document.getElementById('errPhone').classList.add('show');
       document.getElementById('parsedCard').style.display = 'block';
@@ -725,8 +733,13 @@
     const phone    = (document.getElementById('inputPhone')?.value || '').trim();
     const price    = document.getElementById('inputPrice').value.trim();
     const deposit  = document.getElementById('inputDeposit').value;
-    const services = [...document.querySelectorAll('.chip.selected')].map(c => c.textContent.replace(/[👁️✨〰️🔖➕]\s*/gu,'')).join(', ');
+    const customService = (document.getElementById('inputCustomService')?.value || '').trim();
+    const chipServices = [...document.querySelectorAll('.chip.selected')].map(c => c.textContent.replace(/[👁️✨〰️🔖➕]\s*/gu,''));
+    if (customService) chipServices.push(customService);
+    const services = chipServices.join(', ');
     const locLabel = currentLoc === 'ใน' ? 'ในสถานที่' : 'นอกสถานที่';
+
+    saveCustomer(name, phone);
 
     const dateStr  = toDateStr(selectedDate);
     const timeStr  = selectedTime;
@@ -734,7 +747,7 @@
     const depNum   = Number(deposit || 0);
     const priceLabel = depNum > 0 ? `${priceNum}(มัดจำ${depNum})` : `${priceNum}`;
 
-    const calendarLine = `${name} | ${phone} | ${priceLabel} | ${services||'บริการ'} | ${locLabel}`;
+    const calendarLine = `${name} | ${phone || '-'} | ${priceLabel} | ${services||'บริการ'} | ${locLabel}`;
 
     document.getElementById('calConnecting').style.display = 'flex';
     document.getElementById('calResult').style.display = 'none';
@@ -761,8 +774,9 @@
       const dateFmt = `${dd}/${mm}/${yyyy}`;
 
       const depLine = depNum > 0 ? `มัดจำ ${depNum.toLocaleString()} บาท` : 'มัดจำ 0 บาท';
+      const phoneLine = phone ? `\nเบอร์: ${phone}` : '';
 
-      const msg = `:ยืนยันการจอง\n${depLine}\n\nชื่อ: คุณ${name}\nเบอร์: ${phone}\nบริการ: ${serviceShort}\nวันที่: ${dateFmt}\nเวลา: ${timeStr}\n\n- หากนำรถมาแจ้งเลขห้อง 964 ค่า\n- ถึงแล้วนั่งรอ lobby เดี๋ยวมีพี่ช่างมารับค่า\n- Oops! ถ้าเลทมาไม่เกิน 15 นาที นะคะ \n\nแล้วพบกันนะค่า`;
+      const msg = `:ยืนยันการจอง\n${depLine}\n\nชื่อ: คุณ${name}${phoneLine}\nบริการ: ${serviceShort}\nวันที่: ${dateFmt}\nเวลา: ${timeStr}\n\n- หากนำรถมาแจ้งเลขห้อง 964 ค่า\n- ถึงแล้วนั่งรอ lobby เดี๋ยวมีพี่ช่างมารับค่า\n- Oops! ถ้าเลทมาไม่เกิน 15 นาที นะคะ \n\nแล้วพบกันนะค่า`;
 
       document.getElementById('calResultSub').textContent = `${dateLabel(selectedDate)} เวลา ${timeStr} น.`;
       document.getElementById('calEventTitle') && (document.getElementById('calEventTitle').textContent = calTitle);
@@ -810,6 +824,7 @@
     document.getElementById('manualMn').value = '';
     document.querySelector('.manual-time-row').classList.remove('time-set');
     clearParsed();
+    document.getElementById('inputCustomService').value = '';
     document.getElementById('inputPrice').value = '';
     document.getElementById('inputPrice').classList.remove('error');
     document.getElementById('errPrice').classList.remove('show');
@@ -840,28 +855,31 @@
 
   document.getElementById('inputPaste').addEventListener('input', function() {
     const raw = this.value.trim();
-    if (!raw) { document.getElementById('parsedCard').style.display = 'none'; return; }
-    const result = parseCustomer(raw);
-    if (result.hasPhone) {
-      document.getElementById('inputName').value  = result.name;
-      document.getElementById('inputPhone').value = result.phone;
-      document.getElementById('parsedCard').style.display = 'block';
-      ['errName','errPhone'].forEach(id => document.getElementById(id).classList.remove('show'));
-      ['inputName','inputPhone'].forEach(id => document.getElementById(id).classList.remove('error'));
-    } else {
+    if (!raw) {
       document.getElementById('parsedCard').style.display = 'none';
+      hideSuggestions();
+      return;
     }
+    const result = parseCustomer(raw);
+    document.getElementById('inputName').value  = result.name;
+    document.getElementById('inputPhone').value = result.phone;
+    document.getElementById('parsedCard').style.display = 'block';
+    ['errName','errPhone'].forEach(id => document.getElementById(id).classList.remove('show'));
+    ['inputName','inputPhone'].forEach(id => document.getElementById(id).classList.remove('error'));
+    showSuggestions(raw);
   });
 
   document.getElementById('inputPaste').addEventListener('paste', function(e) {
     setTimeout(() => {
       const result = parseCustomer(this.value.trim());
-      if (result.hasPhone) {
-        document.getElementById('inputName').value  = result.name;
-        document.getElementById('inputPhone').value = result.phone;
-        document.getElementById('parsedCard').style.display = 'block';
-      }
+      document.getElementById('inputName').value  = result.name;
+      document.getElementById('inputPhone').value = result.phone;
+      document.getElementById('parsedCard').style.display = 'block';
     }, 0);
+  });
+
+  document.getElementById('inputPaste').addEventListener('blur', function() {
+    setTimeout(hideSuggestions, 150);
   });
 
   function clearParsed() {
@@ -869,6 +887,67 @@
     document.getElementById('inputPaste').value = '';
     document.getElementById('inputName').value  = '';
     document.getElementById('inputPhone').value = '';
+    hideSuggestions();
+  }
+
+  // ── Remembered customers (localStorage) ──
+  const CUSTOMER_KEY = 'mirilash_customers_v1';
+
+  function loadCustomers() {
+    try { return JSON.parse(localStorage.getItem(CUSTOMER_KEY)) || []; }
+    catch(e) { return []; }
+  }
+
+  function saveCustomer(name, phone) {
+    if (!name) return;
+    let list = loadCustomers();
+    const idx = list.findIndex(c => c.name.trim().toLowerCase() === name.trim().toLowerCase());
+    if (idx !== -1) list.splice(idx, 1);
+    list.unshift({ name: name.trim(), phone: (phone || '').trim() });
+    if (list.length > 200) list = list.slice(0, 200);
+    localStorage.setItem(CUSTOMER_KEY, JSON.stringify(list));
+  }
+
+  function searchCustomers(query) {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return loadCustomers().filter(c => c.name.toLowerCase().includes(q)).slice(0, 5);
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function showSuggestions(query) {
+    const box = document.getElementById('suggestList');
+    const matches = searchCustomers(query);
+    if (!matches.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.innerHTML = matches.map(c => `
+      <div class="suggest-item" data-name="${escapeHtml(c.name)}" data-phone="${escapeHtml(c.phone)}">
+        <span class="suggest-name">${escapeHtml(c.name)}</span>
+        <span class="suggest-phone">${c.phone ? escapeHtml(c.phone) : 'ไม่มีเบอร์'}</span>
+      </div>`).join('');
+    box.style.display = 'block';
+    box.querySelectorAll('.suggest-item').forEach(item => {
+      item.addEventListener('mousedown', function(e) {
+        e.preventDefault();
+        const name  = this.dataset.name;
+        const phone = this.dataset.phone;
+        document.getElementById('inputPaste').value = name;
+        document.getElementById('inputName').value  = name;
+        document.getElementById('inputPhone').value = phone;
+        document.getElementById('parsedCard').style.display = 'block';
+        ['errName','errPhone'].forEach(id => document.getElementById(id).classList.remove('show'));
+        ['inputName','inputPhone'].forEach(id => document.getElementById(id).classList.remove('error'));
+        hideSuggestions();
+      });
+    });
+  }
+
+  function hideSuggestions() {
+    const box = document.getElementById('suggestList');
+    box.style.display = 'none';
+    box.innerHTML = '';
   }
 
   document.addEventListener('input', function(e) {
