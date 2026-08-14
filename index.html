@@ -75,11 +75,16 @@
   .slot:active { transform:scale(0.95); }
   .slot .slot-time { font-family:'Kanit',sans-serif; font-size:15px; font-weight:500; color:var(--text); margin-bottom:1px; }
   .slot .slot-status { font-size:9px; color:var(--text-muted); }
-  .slot.selected { border-color:var(--rose-deep); background:var(--blush); }
-  .slot.selected .slot-time { color:var(--rose-deep); }
+  .slot.has-booking { background:#F7F7F7; border-color:#DADADA; }
+  .slot.has-booking .slot-time { color:#9A9A9A; text-decoration:line-through; text-decoration-thickness:1.5px; text-decoration-color:#B8B8B8; }
+  .slot.has-booking .slot-status { color:#8E8E8E; font-weight:600; }
   .slot.booked { background:#F5F5F5; border-color:#E8E8E8; cursor:not-allowed; opacity:0.6; }
   .slot.booked .slot-time { color:var(--text-light); }
   .slot.booked .slot-status { color:#CCC; }
+  .slot.selected { border-color:var(--rose-deep); background:var(--blush); box-shadow:0 0 0 2px rgba(201,123,110,0.12); }
+  .slot.selected .slot-time { color:var(--rose-deep); }
+  .slot.selected .slot-status { color:var(--rose-deep); font-weight:700; }
+  .slot.has-booking.selected .slot-time { color:var(--rose-deep); text-decoration:line-through; text-decoration-color:var(--rose-deep); }
   /* STEP 2 FORM */
   .step2-section { display:none; }
   .step2-section.active { display:block; animation:slideUp 0.28s ease; }
@@ -270,8 +275,6 @@
         <button class="other-date-btn" onclick="document.getElementById('datePicker').showPicker?.() || document.getElementById('datePicker').click()">📅 อื่นๆ</button>
         <input type="date" id="datePicker" style="position:absolute;opacity:0;pointer-events:none;width:0;height:0;" min="" onchange="applyDatePicker(this.value)">
       </div>
-      <div class="slots-label">ช่วงเวลา (8:00 – 23:00)</div>
-      <div class="slots-grid" id="slotsGrid"></div>
       <!-- Manual time -->
       <div class="manual-time-row">
         <div class="manual-time-label">⌨️ ระบุเวลาเอง</div>
@@ -296,6 +299,8 @@
           <button class="manual-set-btn" onclick="applyManualTime()">ตั้งเวลา</button>
         </div>
       </div>
+      <div class="slots-label">ช่วงเวลา (8:00 – 23:00)</div>
+      <div class="slots-grid" id="slotsGrid"></div>
       <div class="summary-card" id="summaryCard">
         <div class="sum-title">สรุปคิวที่เลือก</div>
         <div class="sum-row">
@@ -367,10 +372,11 @@
       <div class="form-group">
         <div class="form-label">บริการ</div>
         <div class="chips">
-          <div class="chip" onclick="toggleChip(this)">👁️ ต่อขนตา</div>
-          <div class="chip" onclick="toggleChip(this)">✨ โปรต่อขนตา+ขนตาล่างฟรี 1,490</div>
-          <div class="chip" onclick="toggleChip(this)">🔖 จองสิทธิ์</div>
+          <div class="chip" data-service="ต่อขนตา" onclick="toggleChip(this)">👁️ ต่อขนตา</div>
+          <div class="chip" data-service="โปรต่อขนตา+ขนตาล่างฟรี 1,490" onclick="toggleChip(this)">✨ โปรต่อขนตา+ขนตาล่างฟรี 1,490</div>
+          <div class="chip" data-service="จองสิทธิ์" onclick="toggleChip(this)">🔖 จองสิทธิ์</div>
         </div>
+        <input class="form-input" id="inputService" type="text" value="ไม่ได้กรอก" autocomplete="off">
       </div>
       <!-- ราคาบริการ + มัดจำ -->
       <div class="price-pair-row">
@@ -431,10 +437,17 @@
 <script>
   // ── CONFIG ──
   const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbx0pXIgUqNOLFgcd7xWKQpCAUZXiaNYKHhxrwBe5Z_QnquFykvuHGTREcX_jOZ3nPot/exec";
+  const SLOT_FRESH_CACHE_MS = 30 * 1000;
+  const SLOT_STALE_CACHE_MS = 10 * 60 * 1000;
+  const SLOT_FETCH_TIMEOUT_MS = 10000;
+  const SLOT_RETRY_DELAY_MS = 1800;
+  const SLOT_PREFETCH_DAYS = 3;
 
   // ── State ──
   let selectedDate = null, selectedTime = null, currentStep = 1, currentLoc = 'ใน';
   let _lastMsg = '';
+  let bookedRanges = [];
+  let slotLoadSeq = 0;
 
   const thDaysShort = ['อา','จ','อ','พ','พฤ','ศ','ส'];
   const thDaysFull  = ['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
@@ -524,21 +537,121 @@
   selectedDate = today;
   buildCalStrip();
 
+  function timeToMinutes(value) {
+    if (!value) return null;
+    if (value instanceof Date) {
+      return value.getHours() * 60 + value.getMinutes();
+    }
+    if (typeof value !== 'string') return null;
+    if (value.includes('T')) {
+      const d = new Date(value);
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Bangkok',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(d);
+      const h = Number(parts.find(p => p.type === 'hour')?.value);
+      const m = Number(parts.find(p => p.type === 'minute')?.value);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+    }
+    const match = value.match(/^(\d{1,2}):(\d{2})$/);
+    if (!match) return null;
+    return Number(match[1]) * 60 + Number(match[2]);
+  }
+
+  function normalizeBookedRanges(rawBooked) {
+    return (rawBooked || []).map(ev => {
+      if (typeof ev === 'string') {
+        const start = timeToMinutes(ev);
+        return start === null ? null : { start, end: start + 60 };
+      }
+      const start = timeToMinutes(ev.start);
+      const end = timeToMinutes(ev.end);
+      return start === null || end === null ? null : { start, end };
+    }).filter(Boolean);
+  }
+
+  function hasOverlap(startMins, endMins) {
+    return bookedRanges.some(r => r.start < endMins && r.end > startMins);
+  }
+
+  function slotCacheKey(dateStr) {
+    return `hm_booking_slots:${dateStr}`;
+  }
+
+  function readSlotCache(dateStr, maxAgeMs = SLOT_FRESH_CACHE_MS) {
+    try {
+      const raw = localStorage.getItem(slotCacheKey(dateStr));
+      if (!raw) return null;
+      const cached = JSON.parse(raw);
+      if (!cached || Date.now() - cached.savedAt > maxAgeMs) return null;
+      return {
+        ranges: cached.ranges || [],
+        ageMs: Date.now() - cached.savedAt
+      };
+    } catch(e) {
+      return null;
+    }
+  }
+
+  function writeSlotCache(dateStr, ranges) {
+    try {
+      localStorage.setItem(slotCacheKey(dateStr), JSON.stringify({
+        savedAt: Date.now(),
+        ranges
+      }));
+    } catch(e) {}
+  }
+
+  function clearSlotCache(dateStr) {
+    try {
+      localStorage.removeItem(slotCacheKey(dateStr));
+    } catch(e) {}
+  }
+
+  function isSelectedDateStr(dateStr) {
+    return selectedDate && toDateStr(selectedDate) === dateStr;
+  }
+
+  function fetchWithTimeout(url, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+  }
+
+  function renderSlotMessage(text) {
+    const grid = document.getElementById('slotsGrid');
+    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:16px;font-size:13px;color:var(--text-muted);line-height:1.7">${text}</div>`;
+  }
+
+  function scheduleSlotRetry(date, seq, attempt) {
+    setTimeout(() => {
+      if (seq === slotLoadSeq && isSelectedDateStr(toDateStr(date))) {
+        loadSlots(date, { attempt });
+      }
+    }, SLOT_RETRY_DELAY_MS);
+  }
+
   // ── Build Time Slots (08:00–23:00) ──
-  function buildSlots(bookedSet = new Set()) {
+  function buildSlots(ranges = bookedRanges) {
     const grid = document.getElementById('slotsGrid');
     grid.innerHTML = '';
     // คำนวณชั่วโมงปัจจุบันใน Bangkok timezone
     const nowBKK = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Bangkok" }));
     const isToday = selectedDate && toDateStr(selectedDate) === toDateStr(new Date());
-    const currentHour = isToday ? nowBKK.getHours() : -1;
+    const currentMins = isToday ? nowBKK.getHours() * 60 + nowBKK.getMinutes() : -1;
     for (let h = 8; h <= 23; h++) {
       const tStr = `${String(h).padStart(2,'0')}:00`;
-      const booked = bookedSet.has(tStr) || h < currentHour;
+      const slotStart = h * 60;
+      const slotEnd = slotStart + 60;
+      const hasBooking = hasOverlap(slotStart, slotEnd);
+      const past = slotStart <= currentMins;
+      const selected = selectedTime === tStr;
       const el = document.createElement('div');
-      el.className = `slot${booked ? ' booked' : ''}`;
-      el.innerHTML = `<div class="slot-time">${tStr}</div><div class="slot-status">${booked ? '✕ จอง' : '● ว่าง'}</div>`;
-      if (!booked) el.addEventListener('click', () => {
+      el.className = `slot${past ? ' booked' : hasBooking ? ' has-booking' : ''}${selected ? ' selected' : ''}`;
+      el.innerHTML = `<div class="slot-time">${tStr}</div><div class="slot-status">${past ? '✕ ผ่านแล้ว' : hasBooking ? 'จองแล้ว' : '● ว่าง'}</div>`;
+      if (!past) el.addEventListener('click', () => {
         document.querySelectorAll('.slot').forEach(x => x.classList.remove('selected'));
         el.classList.add('selected');
         selectedTime = tStr;
@@ -552,30 +665,58 @@
   }
 
   // ── Fetch booked times from Calendar via Apps Script ──
-  async function loadSlots(date) {
-    const grid = document.getElementById('slotsGrid');
-    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:16px;font-size:13px;color:var(--text-muted)">⏳ โหลดคิว...</div>';
-    selectedTime = null;
-    updateStep1CTA();
+  async function loadSlots(date, options = {}) {
+    const dateStr = toDateStr(date);
+    const background = !!options.background;
+    const forceRefresh = !!options.forceRefresh;
+    const attempt = options.attempt || 1;
+    const seq = background ? slotLoadSeq : ++slotLoadSeq;
+    const cachedRanges = background && !forceRefresh ? readSlotCache(dateStr, SLOT_FRESH_CACHE_MS)?.ranges || null : null;
+
+    if (!background && isSelectedDateStr(dateStr)) {
+      if (attempt === 1) selectedTime = null;
+      updateStep1CTA();
+      bookedRanges = [];
+      renderSlotMessage('⏳ กำลังดึงข้อมูลล่าสุดจาก Calendar<br>ระบุเวลาเองด้านบนได้ทันที');
+    }
+
+    const slowTimer = !background ? setTimeout(() => {
+      if (seq === slotLoadSeq && isSelectedDateStr(dateStr)) {
+        renderSlotMessage('ยังโหลด Calendar อยู่ ไม่ต้องกดซ้ำ<br>ระบุเวลาเองด้านบนได้ทันที');
+      }
+    }, 4000) : null;
+
     try {
-      const dateStr = toDateStr(date);
-      const res = await fetch(`${SCRIPT_URL}?date=${dateStr}`);
+      const res = await fetchWithTimeout(`${SCRIPT_URL}?date=${dateStr}`, SLOT_FETCH_TIMEOUT_MS);
+      if (!res.ok) throw new Error('โหลดคิวไม่สำเร็จ');
       const json = await res.json();
-      const bookedSet = new Set();
-      (json.booked || []).forEach(ev => {
-        // รองรับทั้ง format เก่า (string) และใหม่ ({start,end})
-        if (typeof ev === 'string') { bookedSet.add(ev); return; }
-        const [sh] = ev.start.split(':').map(Number);
-        const [eh, em] = ev.end.split(':').map(Number);
-        const endMins = eh * 60 + em;
-        for (let h = sh; h <= 23; h++) {
-          if (h * 60 >= endMins) break;
-          bookedSet.add(`${String(h).padStart(2,'0')}:00`);
-        }
-      });
-      buildSlots(bookedSet);
+      const rawBooked = Array.isArray(json) ? json : (json.booked || []);
+      const freshRanges = normalizeBookedRanges(rawBooked);
+      writeSlotCache(dateStr, freshRanges);
+      if (!background && seq === slotLoadSeq && isSelectedDateStr(dateStr)) {
+        bookedRanges = freshRanges;
+        buildSlots(bookedRanges);
+        prefetchNearbySlots(date);
+      }
     } catch(e) {
-      buildSlots();
+      if (!background && seq === slotLoadSeq && isSelectedDateStr(dateStr)) {
+        bookedRanges = [];
+        renderSlotMessage(`ยังเชื่อมต่อ Calendar อยู่ กำลังลองใหม่รอบที่ ${attempt + 1}<br>ระบุเวลาเองด้านบนได้ทันที`);
+        scheduleSlotRetry(date, seq, attempt + 1);
+      }
+    } finally {
+      if (slowTimer) clearTimeout(slowTimer);
+    }
+  }
+
+  function prefetchNearbySlots(centerDate) {
+    for (let i = 1; i <= SLOT_PREFETCH_DAYS; i++) {
+      const d = new Date(centerDate);
+      d.setDate(centerDate.getDate() + i);
+      const dateStr = toDateStr(d);
+      if (!readSlotCache(dateStr, SLOT_FRESH_CACHE_MS)) {
+        loadSlots(d, { background: true });
+      }
     }
   }
   loadSlots(today);
@@ -590,14 +731,26 @@
   }
 
   // ── Apply manual time ──
-  function applyManualTime() {
-    const h = document.getElementById('manualHr').value;
-    const m = document.getElementById('manualMn').value;
+  function setManualTime(h, m) {
     if (!h || !m) { alert('เลือกชั่วโมงและนาทีก่อนนะคะ'); return; }
+    const startMins = Number(h) * 60 + Number(m);
+    const nowBKK = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Bangkok" }));
+    const isToday = selectedDate && toDateStr(selectedDate) === toDateStr(new Date());
+    const currentMins = nowBKK.getHours() * 60 + nowBKK.getMinutes();
+    if (isToday && startMins <= currentMins) {
+      alert('เวลานี้ผ่านไปแล้ว เลือกเวลาใหม่ก่อนนะคะ');
+      return;
+    }
     selectedTime = `${h}:${m}`;
     document.querySelectorAll('.slot').forEach(x => x.classList.remove('selected'));
     document.querySelector('.manual-time-row').classList.add('time-set');
+    document.getElementById('manualHr').value = h;
+    document.getElementById('manualMn').value = m;
     updateStep1CTA();
+  }
+
+  function applyManualTime() {
+    setManualTime(document.getElementById('manualHr').value, document.getElementById('manualMn').value);
   }
 
   function updateStep1CTA() {
@@ -626,8 +779,23 @@
     if (dep) dep.value = currentLoc === 'ใน' ? '500' : '1000';
   }
 
+  function selectedServiceText() {
+    return [...document.querySelectorAll('.chip.selected')]
+      .map(c => c.dataset.service || c.textContent.trim())
+      .join(', ');
+  }
+
+  function syncServiceInput() {
+    const input = document.getElementById('inputService');
+    const selected = selectedServiceText();
+    input.value = selected || 'ไม่ได้กรอก';
+  }
+
   // ── Chip toggle ──
-  function toggleChip(el) { el.classList.toggle('selected'); }
+  function toggleChip(el) {
+    el.classList.toggle('selected');
+    syncServiceInput();
+  }
 
   // ── Validate Step 2 ──
   function validateStep2() {
@@ -725,7 +893,7 @@
     const phone    = (document.getElementById('inputPhone')?.value || '').trim();
     const price    = document.getElementById('inputPrice').value.trim();
     const deposit  = document.getElementById('inputDeposit').value;
-    const services = [...document.querySelectorAll('.chip.selected')].map(c => c.textContent.replace(/[👁️✨〰️🔖➕]\s*/gu,'')).join(', ');
+    const services = (document.getElementById('inputService').value || '').trim() || 'ไม่ได้กรอก';
     const locLabel = currentLoc === 'ใน' ? 'ในสถานที่' : 'นอกสถานที่';
 
     const dateStr  = toDateStr(selectedDate);
@@ -734,7 +902,7 @@
     const depNum   = Number(deposit || 0);
     const priceLabel = depNum > 0 ? `${priceNum}(มัดจำ${depNum})` : `${priceNum}`;
 
-    const calendarLine = `${name} | ${phone} | ${priceLabel} | ${services||'บริการ'} | ${locLabel}`;
+    const calendarLine = `${name} | ${phone} | ${priceLabel} | ${services} | ${locLabel}`;
 
     document.getElementById('calConnecting').style.display = 'flex';
     document.getElementById('calResult').style.display = 'none';
@@ -745,14 +913,28 @@
       fd.append('date', dateStr);
       fd.append('time', timeStr);
       fd.append('calendarLine', calendarLine);
-      await fetch(SCRIPT_URL, { method: 'POST', body: fd, mode: 'no-cors' });
-    } catch(e) {}
+      const res = await fetch(SCRIPT_URL, { method: 'POST', body: fd });
+      if (!res.ok) throw new Error('เชื่อมต่อระบบลงคิวไม่สำเร็จ');
+      const result = await res.json();
+      if (!result || result.status !== 'ok') {
+        throw new Error(result?.message || 'บันทึกคิวไม่สำเร็จ');
+      }
+      clearSlotCache(dateStr);
+    } catch(e) {
+      document.getElementById('successOverlay').classList.remove('show');
+      btn.className = 'cta-btn success';
+      btn.textContent = 'ลงคิว';
+      btn.disabled = false;
+      alert(e.message || 'บันทึกคิวไม่สำเร็จ กรุณาลองใหม่');
+      loadSlots(selectedDate);
+      return;
+    }
 
     setTimeout(() => {
       document.getElementById('calConnecting').style.display = 'none';
       document.getElementById('calResult').style.display = 'flex';
 
-      const serviceShort = services || 'ต่อขนตา';
+      const serviceShort = services;
       const calTitle = `${name} | ${serviceShort} | ${locLabel}`;
 
       const dd   = String(selectedDate.getDate()).padStart(2,'0');
@@ -762,7 +944,9 @@
 
       const depLine = depNum > 0 ? `มัดจำ ${depNum.toLocaleString()} บาท` : 'มัดจำ 0 บาท';
 
-      const msg = `:ยืนยันการจอง\n${depLine}\n\nชื่อ: คุณ${name}\nเบอร์: ${phone}\nบริการ: ${serviceShort}\nวันที่: ${dateFmt}\nเวลา: ${timeStr}\n\n- หากนำรถมาแจ้งเลขห้อง 964 ค่า\n- ถึงแล้วนั่งรอ lobby เดี๋ยวมีพี่ช่างมารับค่า\n- Oops! ถ้าเลทมาไม่เกิน 15 นาที นะคะ \n\nแล้วพบกันนะค่า`;
+      const msg = currentLoc === 'นอก'
+        ? `ยืนยันการจอง\n${depLine}\n\nชื่อ: คุณ${name}\nเบอร์: ${phone}\nบริการ: ${serviceShort}\nวันที่: ${dateFmt}\nเวลา: ${timeStr}\n\n- เวลาอาจคลาดเคลื่อนตามการจราจรนะค่า\n\nแล้วพบกันนะค่า 💖`
+        : `:ยืนยันการจอง\n${depLine}\n\nชื่อ: คุณ${name}\nเบอร์: ${phone}\nบริการ: ${serviceShort}\nวันที่: ${dateFmt}\nเวลา: ${timeStr}\n\n- หากนำรถมาแจ้งเลขห้อง 964 ค่า\n- ถึงแล้วนั่งรอ lobby เดี๋ยวมีพี่ช่างมารับค่า\n- Oops! ถ้าเลทมาไม่เกิน 15 นาที นะคะ \n\nแล้วพบกันนะค่า`;
 
       document.getElementById('calResultSub').textContent = `${dateLabel(selectedDate)} เวลา ${timeStr} น.`;
       document.getElementById('calEventTitle') && (document.getElementById('calEventTitle').textContent = calTitle);
@@ -806,6 +990,7 @@
     selectedTime = null;
     document.querySelectorAll('.slot').forEach(s => s.classList.remove('selected'));
     document.querySelectorAll('.chip').forEach(c => c.classList.remove('selected'));
+    document.getElementById('inputService').value = 'ไม่ได้กรอก';
     document.getElementById('manualHr').value = '';
     document.getElementById('manualMn').value = '';
     document.querySelector('.manual-time-row').classList.remove('time-set');
@@ -818,6 +1003,7 @@
     copyBtn.textContent = '📋 คัดลอกข้อความ';
     copyBtn.classList.remove('copied');
     updateStep1CTA();
+    loadSlots(selectedDate, { forceRefresh: true });
   }
 
   // ── Smart Parse ──
